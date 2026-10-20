@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 (2026-10-20)
+
+- Fix: `comment --on N` and `comment --after TEXT` inserted the new comment directly after the mark or phrase, ahead of the comments already attached there, so Track Changes (which threads abutting comments in file order) showed each thread newest-first. A new comment now goes after the thread's last comment, as `resolve --addressed-by` already did and as Track Changes' own Reply does..
+
 ## 0.1.9 (2026-10-15)
 
 - Fix: `watch` keyed its memory on the files it found, so a note added to a watched folder started a new

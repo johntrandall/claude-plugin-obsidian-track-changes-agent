@@ -116,7 +116,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-VERSION = "0.1.9"
+VERSION = "0.1.10"
 PROG = "obsidian-track-changes-agent"
 
 
@@ -533,15 +533,27 @@ def cmd_suggest(a):
     print("suggestion written")
 
 
+def after_thread(text, at, marks=None):
+    """The offset just past the comments attached at `at`: Track Changes threads comments
+    that abut one another (and the mark before them), in file order, so a new comment goes
+    after the last one, not between the mark and its earlier replies."""
+    for later in (marks if marks is not None else parse(text)):
+        if later["start"] == at and later["kind"] == "comment":
+            at = later["end"]
+    return at
+
+
 def cmd_comment(a):
     def change(text):
         new_mark = mark(">>", a.role, one_line(a.text))
+        marks = parse(text)
         if a.on is not None:
             at = pick(text, a.on)["end"]
         elif a.after:
-            at = find_unique(text, a.after, parse(text)).end()
+            at = find_unique(text, a.after, marks).end()
         else:
             raise Refused("give --on N (comment on mark N) or --after TEXT")
+        at = after_thread(text, at, marks)
         return text[:at] + new_mark + text[at:]
     write(a.file, change)
     print("comment written")
@@ -1091,10 +1103,7 @@ def cmd_resolve(a):
         # (and after any comments already attached to it)
         cut = text[:mk["start"]] + text[mk["end"]:]
         sug_end = sug["end"] - (len(mk["raw"]) if mk["start"] < sug["start"] else 0)
-        at = sug_end
-        for later in parse(cut):
-            if later["start"] == at and later["kind"] == "comment":
-                at = later["end"]
+        at = after_thread(cut, sug_end)
         return cut[:at] + note + cut[at:]
     write(a.file, change)
     print("comment resolved")

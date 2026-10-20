@@ -244,6 +244,24 @@ class Comment(Vault):
         self.write("x\n")
         self.refused("comment", self.note, "--as", "checker", "--text", "hi", needle="--on N")
 
+    def test_later_comments_append_to_the_thread(self):
+        """Track Changes shows a thread's messages in file order, so each new comment on a mark
+        must go after the comments already attached to it (it used to go first, so the panel
+        read newest-first)."""
+        self.write(f"Some text. {HUMAN_SUB}\n")
+        self.ok("comment", self.note, "--as", "checker", "--text", "first", "--on", "1")
+        self.ok("comment", self.note, "--as", "editor", "--text", "second", "--on", "1")
+        self.ok("comment", self.note, "--as", "checker", "--text", "third", "--on", "2")   # on a reply
+        self.ok("comment", self.note, "--as", "editor", "--text", "fourth", "--after", "Some text.")
+        self.ok("comment", self.note, "--as", "checker", "--text", "fifth", "--after", "Some text.")
+        ms = self.marks()
+        self.assertEqual([m["kind"] for m in ms], ["comment"] * 2 + ["substitution"] + ["comment"] * 3)
+        self.assertEqual([m["text"] for m in ms if m["kind"] == "comment"],
+                         ["fourth", "fifth", "first", "second", "third"])
+        for earlier, later in zip(ms, ms[1:]):
+            if later["kind"] == "comment":
+                self.assertEqual(later["start"], earlier["end"])
+
 
 class Accept(Vault):
     def test_accepts_the_humans_suggestion(self):
