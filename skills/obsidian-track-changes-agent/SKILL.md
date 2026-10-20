@@ -77,8 +77,24 @@ accepted is not consent, and silence is not consent.
 | Accept the human's suggestion | The editor, and only when no comment is attached |
 | Reject the human's suggestion | **Nobody but the human.** The editor comments, asking them to reject it. There is no `reject` command |
 | Accept or reject an agent's suggestion | **The human only**, in Obsidian |
-| Resolve an agent's comment | The editor |
-| Resolve the human's comment | The editor, only `--addressed-by` a pending suggestion of its own: the comment moves next to it, quoted, so the human reviews the change with what they asked for |
+| Remove an agent's comment (`resolve`) | The editor |
+| Resolve the human's comment | The editor, only `--addressed-by` a pending suggestion of its own: the comment stays in place, acknowledged, and a note quoting it goes next to the suggestion, so the human reviews the change with what they asked for |
+| Acknowledge a comment thread (`acknowledge`) | Any agent: marks the thread received and processed, leaves it in the note (section 5a) |
+| Hide a thread from the human (`resolved=`) | **The human only**, in Obsidian. Agents never write or remove it |
+
+### 5a. Done without deleting: `acknowledge` and the human's `resolved=`
+
+A comment thread is **done for one side and still open for the other**, and a processed thread stays in the note as the record. Two independent flags sit in the prefix of the thread's **root** comment (Track Changes fork 2.3.0-jtr.4 and later):
+
+| Flag | Written by | Means | Who filters on it |
+|---|---|---|---|
+| `acknowledged="<date>" acknowledged-by="Claude (<role>)"` | you, with `acknowledge <note> N --as <role>` | you received and processed the thread | you: `list` shows `[acknowledged by …]`; skip those |
+| `resolved="<date>"` | the human, in Obsidian (never you) | the human is done with it | the plugin: hides the thread from the human's panel and counts; `list` shows `[resolved …]` |
+
+- **Acknowledge instead of deleting.** A `done` you verified, a question you answered in the note, a decision you recorded: `acknowledge` it. The human sees an *Acknowledged by Claude (editor)* badge and knows it landed; the comment stays for the next pass and for other agents. `resolve` without `--addressed-by` still **removes** an agent's own comment (withdrawing it); use it only for that.
+- **A new comment on a thread reopens it:** `comment --on N` (or `--after` text that lands on a thread) clears both flags on the root. The plugin does the same when the human replies. So a thread you acknowledged that no longer shows the flag has new discussion.
+- **`resolved=` is information, not a reason to skip.** The human being done does not mean you are: a resolved thread you have not acknowledged still wants your pass. Acknowledged and resolved: leave it alone.
+- A thread anchored on a suggestion is never resolved by a flag; the human accepts or rejects the suggestion. You may still acknowledge it.
 
 **A question card** is a suggestion that inserts the recommended answer, plus the editor's comment
 naming the question. Accepting the card takes the recommendation; rejecting or replying asks for
@@ -109,8 +125,9 @@ $T comment $N --as checker --text "this changes the meaning" --on 4
 
 # the editor answers the human
 $T accept  $N 2 --as editor                  # the human's suggestion 2, no comment attached
-$T resolve $N 6 --as editor                  # an agent's comment
-$T resolve $N 7 --as editor --addressed-by 8 # the human's comment 7, answered by suggestion 8
+$T resolve $N 6 --as editor                  # remove an agent's own comment (withdraw it)
+$T resolve $N 7 --as editor --addressed-by 8 # the human's comment 7, answered by suggestion 8: kept, acknowledged, quoted by 8
+$T acknowledge $N 9 --as editor              # thread of comment 9 received and processed; stays in the note
 
 # outside Claude Code: link the command into ~/.local/bin (re-run after each plugin update)
 $T install-links [--check] [--dry-run] [--bin-dir DIR]

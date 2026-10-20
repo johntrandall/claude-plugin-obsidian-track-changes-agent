@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11 (2026-10-20)
+
+- Added: `acknowledge <note> N --as <role>` marks a comment thread received and processed (`acknowledged="<date>" acknowledged-by="Claude (<role>)"` on its root comment) and leaves it in the note. `list` shows `[acknowledged by …]` and the human's `[resolved …]` (the Track Changes fork's done-flag, written only from Obsidian), also in `--json`.
+- Changed: `resolve N --addressed-by M` keeps the human's comment in place, acknowledged, instead of removing it; the note quoting it still goes next to suggestion M.
+- Changed: a new `comment` on a thread clears `resolved=` and `acknowledged=` on its root: the thread is live again for everyone.
+- Fixed: prefix keys with a hyphen (`acknowledged-by`) were not recognised, so such a mark was not seen as a mark at all. The prefix grammar now matches the plugin's (`[A-Za-z][\w-]*`, values without `"`, braces or line breaks).
+
 ## 0.1.10 (2026-10-20)
 
 - Fix: `comment --on N` and `comment --after TEXT` inserted the new comment directly after the mark or phrase, ahead of the comments already attached there, so Track Changes (which threads abutting comments in file order) showed each thread newest-first. A new comment now goes after the thread's last comment, as `resolve --addressed-by` already did and as Track Changes' own Reply does..

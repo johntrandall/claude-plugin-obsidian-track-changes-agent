@@ -304,13 +304,82 @@ class Resolve(Vault):
         self.ok("suggest", self.note, "--as", "editor", "--old", "Old wording here.", "--new", "Short.")
         self.ok("resolve", self.note, "2", "--as", "editor", "--addressed-by", "1")
         ms = self.marks()
+        # The human's comment stays (the record), acknowledged; the quoted note sits by the suggestion.
         self.assertEqual([(m["kind"], m["author"]) for m in ms],
-                         [("substitution", "Claude (editor)"), ("comment", "Claude (editor)")])
+                         [("substitution", "Claude (editor)"), ("comment", "Claude (editor)"), ("comment", "Pat Example")])
         self.assertIn('"shorter please"', ms[1]["text"])
+        self.assertEqual(ms[2]["text"], "shorter please")
+        self.assertEqual(ms[2]["acknowledged_by"], "Claude (editor)")
+        self.assertRegex(ms[2]["acknowledged"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertNotIn("resolved", ms[2])
 
     def test_addressed_by_must_be_the_editors_pending_suggestion(self):
         self.write(f'{HUMAN_SUB} {{author="Pat Example">>hm<<}}\n')
         self.refused("resolve", self.note, "2", "--as", "editor", "--addressed-by", "1", needle="not a pending suggestion")
+
+
+class Acknowledge(Vault):
+    """Thread flags on the root comment: an agent's acknowledged=/acknowledged-by=, the human's
+    resolved= (Track Changes fork 2.3.0-jtr.4). Both stay in the note; a new reply clears both."""
+    HUMAN = '{author="Pat Example" date="2026-10-19">>tighten this<<}'
+
+    def test_parse_reads_the_flags_and_hyphenated_keys(self):
+        ms = tc.parse('x {author="Pat Example" resolved="2026-10-20" acknowledged="2026-10-21" acknowledged-by="Claude (editor)">>t<<} y')
+        self.assertEqual(ms[0]["author"], "Pat Example")
+        self.assertEqual(ms[0]["text"], "t")
+        self.assertEqual(ms[0]["resolved"], "2026-10-20")
+        self.assertEqual((ms[0]["acknowledged"], ms[0]["acknowledged_by"]), ("2026-10-21", "Claude (editor)"))
+        self.assertEqual(ms[0]["attrs"]["acknowledged-by"], "Claude (editor)")
+        # A reply with no prefix: empty attrs, no flags.
+        self.assertEqual(tc.parse("{>>r<<}")[0]["attrs"], {})
+
+    def test_acknowledge_flags_the_root_even_from_a_reply(self):
+        self.write(f"Text. {self.HUMAN}{{{EDITOR} date=\"2026-10-19\">>why?<<}}\n")
+        self.ok("acknowledge", self.note, "2", "--as", "editor")      # 2 is the reply
+        ms = self.marks()
+        self.assertEqual(ms[0]["acknowledged_by"], "Claude (editor)")
+        self.assertNotIn("acknowledged", ms[1])
+        self.assertEqual(ms[0]["text"], "tighten this")
+        self.assertEqual(ms[0]["author"], "Pat Example")
+        self.assertEqual(ms[0]["date"], "2026-10-19")
+        self.refused("acknowledge", self.note, "1", "--as", "editor", needle="already acknowledged")
+        # Another role may add its own acknowledgement (replaces the by-name).
+        self.ok("acknowledge", self.note, "1", "--as", "checker")
+        self.assertEqual(self.marks()[0]["acknowledged_by"], "Claude (checker)")
+
+    def test_acknowledge_wants_a_comment(self):
+        self.write(f"The {HUMAN_SUB} sat.\n")
+        self.refused("acknowledge", self.note, "1", "--as", "editor", needle="not a comment")
+
+    def test_list_shows_the_status(self):
+        self.write('{author="Pat Example" resolved="2026-10-20">>done<<} {acknowledged="2026-10-20" acknowledged-by="Claude (editor)">>seen<<}\n')
+        out = self.ok("list", self.note)
+        self.assertIn("[resolved 2026-10-20]", out)
+        self.assertIn("[acknowledged by Claude (editor) 2026-10-20]", out)
+        rows = json.loads(self.ok("list", self.note, "--json"))
+        self.assertEqual(rows[0]["resolved"], "2026-10-20")
+        self.assertEqual(rows[1]["acknowledged_by"], "Claude (editor)")
+
+    def test_a_reply_reopens_the_thread(self):
+        self.write('Text. {author="Pat Example" date="2026-10-19" resolved="2026-10-20" acknowledged="2026-10-20" acknowledged-by="Claude (editor)">>tighten this<<} after\n')
+        self.ok("comment", self.note, "--as", "editor", "--text", "done in the next card", "--on", "1")
+        ms = self.marks()
+        self.assertEqual([m["kind"] for m in ms], ["comment", "comment"])
+        self.assertEqual(ms[0]["attrs"], {"author": "Pat Example", "date": "2026-10-19"})
+        self.assertNotIn("resolved", ms[0])
+        self.assertEqual(ms[1]["start"], ms[0]["end"])
+        self.assertTrue(self.read().endswith("<<} after\n"))
+
+    def test_a_comment_elsewhere_does_not_touch_the_flags(self):
+        self.write(f'A. {{author="Pat Example" resolved="2026-10-20">>done<<}} B. {HUMAN_SUB}\n')
+        self.ok("comment", self.note, "--as", "checker", "--text", "hm", "--on", "2")
+        self.assertEqual(self.marks()[0]["resolved"], "2026-10-20")
+
+    def test_set_prefix_keeps_other_pairs_and_sanitises(self):
+        text = '{Author="A" author="B" date="d">>t<<}'
+        mk = tc.parse(text)[0]
+        self.assertEqual(tc.set_prefix(text, mk, {"acknowledged": 'x"}{y\n'}), '{author="A" date="d" acknowledged="xy">>t<<}')
+        self.assertEqual(tc.set_prefix("{>>t<<}", tc.parse("{>>t<<}")[0], {"resolved": None}), "{>>t<<}")
 
 
 # --- block, tidy, revise -----------------------------------------------------------------------

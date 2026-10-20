@@ -261,7 +261,8 @@ The hold takes effect when the file reaches the agents' computer, so allow for y
 | `block`, `tidy` | the editor | replaces whole lines (reshaping a list) as one-line marks; afterwards removes the empty lines Track Changes leaves |
 | `revise` | the editor | folds several of its own pending suggestions into one card |
 | `accept` | the editor | accepts one of your suggestions that has no comment attached |
-| `resolve` | the editor | removes an agent's comment, or yours once a pending suggestion addresses it |
+| `resolve` | the editor | removes an agent's own comment; yours, once a pending suggestion addresses it, stays in place acknowledged with a note quoting it next to the suggestion |
+| `acknowledge` | any agent | marks a comment thread received and processed (`acknowledged="<date>" acknowledged-by="Claude (<role>)"` on its root comment) and leaves it in the note; your own done-flag, `resolved="<date>"`, is written only from Obsidian (Track Changes fork 2.3.0-jtr.4+), and a new comment on the thread clears both |
 | `watch` | any agent | waits for your new marks and your accepts and rejects |
 
 ### Who decides

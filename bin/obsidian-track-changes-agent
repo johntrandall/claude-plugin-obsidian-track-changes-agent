@@ -44,11 +44,21 @@ Who may do what:
                          (those suggestions rejected). Nothing is accepted;
                          the human reviews the result. Refused if the stretch
                          holds the human's marks or anyone else's comments.
-    resolve (a comment)  the editor only. An agent's comment: freely. The HUMAN's
+    resolve (a comment)  the editor only. An agent's comment: removed. The HUMAN's
                          comment: only with --addressed-by M, where M is a
                          pending editor suggestion the human will see; the
-                         comment text moves next to M, quoted, so the human
-                         reviews the change together with what they asked for.
+                         comment stays in place, acknowledged, and a note
+                         quoting it goes next to M, so the human reviews the
+                         change together with what they asked for.
+    acknowledge          any agent: mark a comment thread received and processed
+                         (acknowledged="<date>" acknowledged-by="Claude (<role>)"
+                         on its root) and leave it in the note as the record.
+                         The human's own done-flag is resolved="<date>", written
+                         only from Obsidian; agents never write or remove it,
+                         except that a new comment on a thread clears both flags
+                         (the thread is live again). The plugin hides threads
+                         the human resolved; acknowledged ones stay visible to
+                         them with a badge.
 "editor" means the one agent that owns the note's text in that project.
 The tool enforces this; bypassing it by editing the raw marks is forbidden.
 
@@ -94,7 +104,9 @@ Commands:
                                                 fold own pending suggestions into one;
                                                 over several lines: one multi-line mark
     resolve  <file> N --as editor [--addressed-by M]
-                                                remove comment N (the human's: needs M)
+                                                remove agent comment N; the human's: needs M,
+                                                is kept and acknowledged, quoted next to M
+    acknowledge <file> N --as ROLE              flag comment N's thread as received and processed
     install-links [--check] [--dry-run] [--bin-dir D] [--dev DIR] [--from NAME@MARKETPLACE] [--force]
                                                 link this command into ~/.local/bin
 
@@ -116,7 +128,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 PROG = "obsidian-track-changes-agent"
 
 
@@ -167,7 +179,12 @@ KINDS = {"++": ("addition", "++"), "--": ("deletion", "--"), "~~": ("substitutio
          ">>": ("comment", "<<"), "==": ("highlight", "==")}
 OPEN = re.compile(r"\{(\+\+|--|~~|>>|==)")
 SIG = re.compile(r'^\{[^{}]*\}@@', re.S)              # Inkling: {"author":…}@@
-TC_SIG = re.compile(r'^(?:\w+="[^"]*"\s*)+')          # Track Changes: author="…" date="…"
+TC_SIG = re.compile(r'^(?:[A-Za-z][\w-]*="[^"{}\n]*"\s*)+')   # Track Changes: author="…" date="…"
+ATTR_RE = re.compile(r'([A-Za-z][\w-]*)="([^"{}\n]*)"')       # one key="value" pair of that prefix
+# Thread flags, on a thread's ROOT comment (Track Changes fork 2.3.0-jtr.4+): the human's
+# `resolved="<date>"` (never written by agents) and an agent's `acknowledged="<date>"
+# acknowledged-by="Claude (<role>)"`. A new reply clears both.
+RESOLVED, ACKED, ACKED_BY = "resolved", "acknowledged", "acknowledged-by"
 
 
 class Refused(SystemExit):
@@ -179,7 +196,7 @@ def parse(text):
     """Every mark as a dict, in file order. Track Changes' prefix form
     ({author="…"++…++}) is recognised too, for listing and checking."""
     marks, i = [], 0
-    pat = re.compile(r'\{(?:\w+="[^"]*"\s*)*(\+\+|--|~~|>>|==)')
+    pat = re.compile(r'\{(?:[A-Za-z][\w-]*="[^"{}\n]*"\s*)*(\+\+|--|~~|>>|==)')
     while True:
         m = pat.search(text, i)
         if not m:
@@ -193,7 +210,8 @@ def parse(text):
         raw = text[m.start():end]
         body = text[m.end():end - len(close) - 1]
         prefix = text[m.start() + 1:m.end() - 2]
-        mk = {"start": m.start(), "end": end, "kind": kind, "raw": raw, "author": None, "time": None}
+        mk = {"start": m.start(), "end": end, "kind": kind, "raw": raw, "author": None, "time": None,
+              "prefix": prefix, "attrs": {}}
         sig = SIG.match(body)
         if sig:
             try:
@@ -203,11 +221,17 @@ def parse(text):
                 mk["error"] = "bad signature JSON"
             body = body[sig.end():]
         elif prefix.strip():
-            a = re.search(r'author="([^"]*)"', prefix)
-            d = re.search(r'date="([^"]*)"', prefix)
-            mk["author"], mk["format"] = (a.group(1) if a else None), "obsidian-track-changes-agent"
-            if d:
-                mk["date"] = d.group(1)     # shown by `list`; not part of a mark's identity for `watch`
+            attrs = {}
+            for k, v in ATTR_RE.findall(prefix):      # keys lowercased, first occurrence wins, as the plugin reads them
+                attrs.setdefault(k.lower(), v.strip())
+            mk["attrs"] = attrs
+            mk["author"], mk["format"] = attrs.get("author"), "obsidian-track-changes-agent"
+            if attrs.get("date"):
+                mk["date"] = attrs["date"]  # shown by `list`; not part of a mark's identity for `watch`
+            if attrs.get(RESOLVED):
+                mk["resolved"] = attrs[RESOLVED]
+            if attrs.get(ACKED):
+                mk["acknowledged"], mk["acknowledged_by"] = attrs[ACKED], attrs.get(ACKED_BY)
         if kind == "substitution":
             old, sep, new = body.partition("~>")
             mk["old"], mk["new"] = old, new
@@ -225,6 +249,58 @@ def parse(text):
 
 def is_agent(author):
     return bool(author) and author.startswith("Claude")
+
+
+def thread_of(text, marks, i):
+    """Indexes of the comments in the thread holding comment marks[i]: comments separated by at
+    most spaces or tabs, in file order (Track Changes' threading rule). marks[lo] is the root."""
+    def abut(a, b):
+        return b["kind"] == "comment" and re.fullmatch(r"[ \t]*", text[a["end"]:b["start"]]) is not None
+    lo = i
+    while lo > 0 and marks[lo - 1]["kind"] == "comment" and abut(marks[lo - 1], marks[lo]):
+        lo -= 1
+    hi = i
+    while hi + 1 < len(marks) and abut(marks[hi], marks[hi + 1]):
+        hi += 1
+    return list(range(lo, hi + 1))
+
+
+def set_prefix(text, mk, patch):
+    """`text` with mark `mk`'s key="value" prefix rewritten: keys in `patch` set (str) or removed
+    (None), every other pair kept in place. Values lose `"`, braces and line breaks, which the
+    quoted value may not hold. Mirrors the plugin's setPrefixAttrs."""
+    pairs, seen = [], set()
+    for k, v in ATTR_RE.findall(mk.get("prefix") or ""):
+        k = k.lower()
+        if k not in seen:
+            seen.add(k)
+            pairs.append([k, v])
+    for k, v in patch.items():
+        k = k.lower()
+        at = next((i for i, p in enumerate(pairs) if p[0] == k), -1)
+        if v is None:
+            if at != -1:
+                pairs.pop(at)
+            continue
+        v = re.sub(r'["{}\r\n]', "", v).strip()
+        if not v:
+            continue
+        if at == -1:
+            pairs.append([k, v])
+        else:
+            pairs[at][1] = v
+    prefix = " ".join(f'{k}="{v}"' for k, v in pairs)
+    s = mk["start"] + 1
+    return text[:s] + prefix + text[s + len(mk.get("prefix") or ""):]
+
+
+def clear_flags(text, marks, root):
+    """A reply reopens the thread: drop resolved= and acknowledged= from its root. Returns the new
+    text and how much earlier offsets shifted."""
+    if not any(k in root.get("attrs", {}) for k in (RESOLVED, ACKED, ACKED_BY)):
+        return text, 0
+    new = set_prefix(text, root, {RESOLVED: None, ACKED: None, ACKED_BY: None})
+    return new, len(new) - len(text)
 
 
 def vault_of(path):
@@ -470,12 +546,20 @@ def cmd_list(a):
                 else mk.get("date") or "")
         what = (f"{one_line(mk.get('old',''))!r} -> {one_line(mk.get('new',''))!r}" if mk["kind"] == "substitution"
                 else repr(one_line(mk.get("text", ""))))
+        status = [s for s in (
+            f"resolved {mk['resolved']}" if mk.get("resolved") else "",
+            f"acknowledged by {mk.get('acknowledged_by') or '?'} {mk['acknowledged']}" if mk.get("acknowledged") else "",
+        ) if s]
         rows.append({"n": i, "line": line, "kind": mk["kind"], "author": mk.get("author") or "(unsigned)",
-                     "time": when, "what": what, "problem": mk.get("error") or "", "multiline": bool(mk.get("multiline"))})
+                     "time": when, "what": what, "problem": mk.get("error") or "", "multiline": bool(mk.get("multiline")),
+                     "resolved": mk.get("resolved"), "acknowledged": mk.get("acknowledged"),
+                     "acknowledged_by": mk.get("acknowledged_by"), "status": "; ".join(status)})
     if a.json:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
     for r in rows if not a.json else []:
         flag = f"  !! {r['problem']}" if r["problem"] else ("  (spans lines)" if r["multiline"] else "")
+        if r["status"]:
+            flag += f"  [{r['status']}]"
         print(f"#{r['n']:<3} L{r['line']:<4} {r['kind']:<12} {r['author']:<22} {r['time']:<16} {r['what'][:90]}{flag}")
     if not rows and not a.json:
         print("no pending marks")
@@ -554,9 +638,33 @@ def cmd_comment(a):
         else:
             raise Refused("give --on N (comment on mark N) or --after TEXT")
         at = after_thread(text, at, marks)
+        # Joining a thread reopens it: the human's resolved= and any acknowledged= on its root go.
+        last = next((i for i, m in enumerate(marks) if m["kind"] == "comment" and m["end"] == at), None)
+        if last is not None:
+            text, shift = clear_flags(text, marks, marks[thread_of(text, marks, last)[0]])
+            at += shift
         return text[:at] + new_mark + text[at:]
     write(a.file, change)
     print("comment written")
+
+
+def cmd_acknowledge(a):
+    """Mark a comment thread received and processed, leaving it in place: acknowledged= and
+    acknowledged-by= on its root comment. The human sees the badge; `watch`/`list` still show
+    the thread. Only the human's `resolved=` hides it from them."""
+    def change(text):
+        marks = parse(text)
+        pick(text, a.n)
+        mk = marks[a.n - 1]
+        if mk["kind"] != "comment":
+            raise Refused(f"mark {a.n} is a {mk['kind']}, not a comment; acknowledge a comment thread")
+        root = marks[thread_of(text, marks, a.n - 1)[0]]
+        me = f"Claude ({a.role})"
+        if root.get("acknowledged") and root.get("acknowledged_by") == me:
+            raise Refused(f"the thread of comment {a.n} is already acknowledged by you ({root['acknowledged']})")
+        return set_prefix(text, root, {ACKED: time.strftime("%Y-%m-%d"), ACKED_BY: me})
+    write(a.file, change)
+    print("thread acknowledged")
 
 
 def resolve_mark(mk, accept):
@@ -1099,14 +1207,17 @@ def cmd_resolve(a):
                           f"({sug['kind']} by {sug.get('author') or 'unsigned'}); the human must see a change")
         quoted = one_line(mk["text"]).replace("<<}", "<< }")
         note = mark(">>", a.role, f"Addresses the human's comment: \"{quoted}\"")
-        # remove the human's comment, then put the quoted note right after the suggestion
-        # (and after any comments already attached to it)
-        cut = text[:mk["start"]] + text[mk["end"]:]
-        sug_end = sug["end"] - (len(mk["raw"]) if mk["start"] < sug["start"] else 0)
-        at = after_thread(cut, sug_end)
-        return cut[:at] + note + cut[at:]
+        # The human's comment stays where it is (the record), acknowledged on its root; the
+        # quoted note goes right after the suggestion (and after any comments already attached).
+        marks = parse(text)
+        root = marks[thread_of(text, marks, a.n - 1)[0]]
+        me = f"Claude ({a.role})"
+        kept = set_prefix(text, root, {ACKED: time.strftime("%Y-%m-%d"), ACKED_BY: me})
+        sug_end = sug["end"] + (len(kept) - len(text) if root["start"] < sug["start"] else 0)
+        at = after_thread(kept, sug_end)
+        return kept[:at] + note + kept[at:]
     write(a.file, change)
-    print("comment resolved")
+    print("comment acknowledged and linked to the suggestion")
 
 
 def cmd_hold(a):
@@ -1243,9 +1354,10 @@ def main(argv=None):
     add("tidy", True)
     s = add("revise", True); s.add_argument("--marks", required=True, help="your pending suggestions, e.g. 3,4,5 or 7-12")
     s.add_argument("--new"); s.add_argument("--new-file", help="file with the new text, several lines allowed"); s.add_argument("--why")
-    for name in ("accept", "resolve"):
+    for name in ("accept", "resolve", "acknowledge"):
         s = add(name, True); s.add_argument("n", type=int)
-    s.add_argument("--addressed-by", type=int, help="resolve: the editor suggestion that addresses the human's comment")
+        if name == "resolve":
+            s.add_argument("--addressed-by", type=int, help="the editor suggestion that addresses the human's comment")
     # No `reject`: no agent may reject a suggestion. To argue against one of the human's,
     # `comment --on N` and let them reject it.
     s = sub.add_parser("install-links", help="link this command into ~/.local/bin, for use outside Claude Code")
@@ -1269,7 +1381,7 @@ def main(argv=None):
         raise SystemExit(f"{PROG}: {a.file}: no such file")
     return {"list": cmd_list, "check": cmd_check, "is-open": cmd_is_open, "hold": cmd_hold, "suggest": cmd_suggest,
             "comment": cmd_comment, "accept": cmd_accept, "block": cmd_block, "tidy": cmd_tidy, "revise": cmd_revise,
-            "resolve": cmd_resolve}[a.cmd](a)
+            "resolve": cmd_resolve, "acknowledge": cmd_acknowledge}[a.cmd](a)
 
 
 if __name__ == "__main__":
